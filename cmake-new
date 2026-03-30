@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# cmake-new: Scaffold a new C/C++ project with CMakeLists.txt
+# Usage: cmake-new <project-name> [--lang c|cpp] [--std <standard>] [--lib]
+
+usage() {
+    cat <<EOF
+Usage: cmake-new <project-name> [options]
+
+Options:
+  --lang c|cpp      Language (default: cpp)
+  --std <standard>  C/C++ standard (default: c++20 or c17)
+  --lib             Create a library project instead of executable
+  --minimal         Skip src/include split, just main + CMakeLists
+  -h, --help        Show this help
+
+Examples:
+  cmake-new my-app
+  cmake-new my-lib --lib --lang cpp --std c++23
+  cmake-new quick-test --minimal --lang c
+EOF
+    exit 0
+}
+
+# Defaults
+LANG="cpp"
+STD=""
+PROJECT_TYPE="exe"
+MINIMAL=false
+
+# Parse args
+if [ $# -lt 1 ]; then
+    usage
+fi
+
+PROJECT_NAME="$1"
+shift
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lang) LANG="$2"; shift 2 ;;
+        --std)  STD="$2"; shift 2 ;;
+        --lib)  PROJECT_TYPE="lib"; shift ;;
+        --minimal) MINIMAL=true; shift ;;
+        -h|--help) usage ;;
+        *) echo "Unknown option: $1"; usage ;;
+    esac
+done
+
+# Sanitize project name for use as C/C++ identifier (replace hyphens/dots with underscores)
+IDENT_NAME="${PROJECT_NAME//[-.]/_}"
+
+# Set defaults based on language
+if [ "$LANG" = "c" ]; then
+    EXT="c"
+    HEXT="h"
+    [ -z "$STD" ] && STD="17"
+    CMAKE_STD_VAR="CMAKE_C_STANDARD"
+    CMAKE_STD_REQ="CMAKE_C_STANDARD_REQUIRED"
+    STD_NUM="$STD"
+else
+    EXT="cpp"
+    HEXT="hpp"
+    [ -z "$STD" ] && STD="c++20"
+    CMAKE_STD_VAR="CMAKE_CXX_STANDARD"
+    CMAKE_STD_REQ="CMAKE_CXX_STANDARD_REQUIRED"
+    # Extract number from c++20 -> 20
+    STD_NUM="${STD#c++}"
+fi
+
+if [ -d "$PROJECT_NAME" ]; then
+    echo "Error: directory '$PROJECT_NAME' already exists"
+    exit 1
+fi
+
+mkdir -p "$PROJECT_NAME"
+cd "$PROJECT_NAME"
+
+if [ "$MINIMAL" = true ]; then
+    # Minimal: just main file + CMakeLists
+    cat > "CMakeLists.txt" <<CMAKEOF
+cmake_minimum_required(VERSION 3.20)
+project($PROJECT_NAME LANGUAGES $( [ "$LANG" = "cpp" ] && echo "CXX" || echo "C" ))
+
+set($CMAKE_STD_VAR $STD_NUM)
+set($CMAKE_STD_REQ ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+add_executable($PROJECT_NAME main.$EXT)
+CMAKEOF
+
+    if [ "$LANG" = "c" ]; then
+        cat > "main.c" <<'SRCEOF'
+#include <stdio.h>
+
+int main(void) {
+    printf("Hello, world!\n");
+    return 0;
+}
+SRCEOF
+    else
+        cat > "main.cpp" <<'SRCEOF'
+#include <iostream>
+
+int main() {
+    std::cout << "Hello, world!" << std::endl;
+    return 0;
+}
+SRCEOF
+    fi
+else
+    # Full project structure
+    mkdir -p src include/$PROJECT_NAME tests
+
+    if [ "$PROJECT_TYPE" = "exe" ]; then
+        cat > "CMakeLists.txt" <<CMAKEOF
+cmake_minimum_required(VERSION 3.20)
+project($PROJECT_NAME VERSION 0.1.0 LANGUAGES $( [ "$LANG" = "cpp" ] && echo "CXX" || echo "C" ))
+
+set($CMAKE_STD_VAR $STD_NUM)
+set($CMAKE_STD_REQ ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Warnings
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(\${PROJECT_NAME}
+    src/main.$EXT
+)
+
+target_include_directories(\${PROJECT_NAME} PRIVATE
+    \${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+# Uncomment to enable testing
+# enable_testing()
+# add_subdirectory(tests)
+CMAKEOF
+    else
+        cat > "CMakeLists.txt" <<CMAKEOF
+cmake_minimum_required(VERSION 3.20)
+project($PROJECT_NAME VERSION 0.1.0 LANGUAGES $( [ "$LANG" = "cpp" ] && echo "CXX" || echo "C" ))
+
+set($CMAKE_STD_VAR $STD_NUM)
+set($CMAKE_STD_REQ ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Warnings
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+add_library(\${PROJECT_NAME}
+    src/$PROJECT_NAME.$EXT
+)
+
+target_include_directories(\${PROJECT_NAME} PUBLIC
+    \${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+# Uncomment to enable testing
+# enable_testing()
+# add_subdirectory(tests)
+CMAKEOF
+    fi
+
+    # Source files
+    if [ "$PROJECT_TYPE" = "exe" ]; then
+        if [ "$LANG" = "c" ]; then
+            cat > "src/main.c" <<SRCEOF
+#include <stdio.h>
+#include "$PROJECT_NAME/$PROJECT_NAME.h"
+
+int main(void) {
+    printf("Hello from $PROJECT_NAME!\\n");
+    return 0;
+}
+SRCEOF
+            cat > "include/$PROJECT_NAME/$PROJECT_NAME.h" <<SRCEOF
+#ifndef ${IDENT_NAME^^}_H
+#define ${IDENT_NAME^^}_H
+
+// Public API here
+
+#endif // ${IDENT_NAME^^}_H
+SRCEOF
+        else
+            cat > "src/main.cpp" <<SRCEOF
+#include <iostream>
+#include "$PROJECT_NAME/$PROJECT_NAME.hpp"
+
+int main() {
+    std::cout << "Hello from $PROJECT_NAME!" << std::endl;
+    return 0;
+}
+SRCEOF
+            cat > "include/$PROJECT_NAME/$PROJECT_NAME.hpp" <<SRCEOF
+#pragma once
+
+namespace $IDENT_NAME {
+
+// Public API here
+
+} // namespace $IDENT_NAME
+SRCEOF
+        fi
+    else
+        # Library source
+        if [ "$LANG" = "c" ]; then
+            cat > "src/$PROJECT_NAME.c" <<SRCEOF
+#include "$PROJECT_NAME/$PROJECT_NAME.h"
+
+// Implementation here
+SRCEOF
+            cat > "include/$PROJECT_NAME/$PROJECT_NAME.h" <<SRCEOF
+#ifndef ${IDENT_NAME^^}_H
+#define ${IDENT_NAME^^}_H
+
+// Public API here
+
+#endif // ${IDENT_NAME^^}_H
+SRCEOF
+        else
+            cat > "src/$PROJECT_NAME.cpp" <<SRCEOF
+#include "$PROJECT_NAME/$PROJECT_NAME.hpp"
+
+namespace $IDENT_NAME {
+
+// Implementation here
+
+} // namespace $IDENT_NAME
+SRCEOF
+            cat > "include/$PROJECT_NAME/$PROJECT_NAME.hpp" <<SRCEOF
+#pragma once
+
+namespace $IDENT_NAME {
+
+// Public API here
+
+} // namespace $IDENT_NAME
+SRCEOF
+        fi
+    fi
+
+    # .clang-format
+    cat > ".clang-format" <<'FMTEOF'
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+BreakBeforeBraces: Attach
+FMTEOF
+
+    # .clang-tidy
+    cat > ".clang-tidy" <<'TIDYEOF'
+Checks: >
+    -*,
+    bugprone-*,
+    clang-analyzer-*,
+    modernize-*,
+    performance-*,
+    readability-*,
+    -modernize-use-trailing-return-type
+WarningsAsErrors: ''
+TIDYEOF
+
+    # .gitignore
+    cat > ".gitignore" <<'GITEOF'
+build/
+.cache/
+compile_commands.json
+*.o
+*.a
+*.so
+*.dylib
+GITEOF
+fi
+
+# Init git
+git init -q
+echo ""
+echo "Project '$PROJECT_NAME' created!"
+echo ""
+if [ "$MINIMAL" = false ]; then
+    echo "  Structure:"
+    echo "    $PROJECT_NAME/"
+    echo "    ├── CMakeLists.txt"
+    echo "    ├── src/"
+    if [ "$PROJECT_TYPE" = "exe" ]; then
+        echo "    │   └── main.$EXT"
+    else
+        echo "    │   └── $PROJECT_NAME.$EXT"
+    fi
+    echo "    ├── include/$PROJECT_NAME/"
+    echo "    │   └── $PROJECT_NAME.$HEXT"
+    echo "    ├── tests/"
+    echo "    ├── .clang-format"
+    echo "    ├── .clang-tidy"
+    echo "    └── .gitignore"
+fi
+echo ""
+echo "  Quick start:"
+echo "    cd $PROJECT_NAME"
+echo "    cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=1"
+echo "    cmake --build build"
+if [ "$PROJECT_TYPE" = "exe" ]; then
+    echo "    ./build/$PROJECT_NAME"
+fi
+echo ""
+echo "  In nvim: <Space>cg to generate, <Space>cb to build, <Space>cr to run"
